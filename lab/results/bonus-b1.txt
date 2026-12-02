@@ -1,0 +1,19 @@
+## B1 confidence threshold sweep (Advanced)
+
+| Suite               | Threshold   | Cross-session recall   | Skipped facts   | Memory growth (bytes)   |
+|---------------------|-------------|------------------------|-----------------|-------------------------|
+| Standard            | 0.00        | 1.000                  | 0               | 487                     |
+| Standard            | 0.50        | 1.000                  | 0               | 487                     |
+| Standard            | 0.70        | 1.000                  | 0               | 487                     |
+| Standard            | 0.90        | 0.679                  | 11              | 145                     |
+| Standard            | 0.99        | 0.000                  | 21              | 0                       |
+| Long-Context Stress | 0.00        | 1.000                  | 0               | 544                     |
+| Long-Context Stress | 0.50        | 1.000                  | 0               | 544                     |
+| Long-Context Stress | 0.70        | 1.000                  | 0               | 544                     |
+| Long-Context Stress | 0.90        | 0.667                  | 5               | 91                      |
+| Long-Context Stress | 0.99        | 0.000                  | 13              | 0                       |
+| Hedge (tự viết)     | 0.00        | 0.250                  | 0               | 121                     |
+| Hedge (tự viết)     | 0.50        | 1.000                  | 3               | 115                     |
+| Hedge (tự viết)     | 0.70        | 1.000                  | 3               | 115                     |
+| Hedge (tự viết)     | 0.90        | 1.000                  | 3               | 115                     |
+| Hedge (tự viết)     | 0.99        | 0.000                  | 7               | 0                       |

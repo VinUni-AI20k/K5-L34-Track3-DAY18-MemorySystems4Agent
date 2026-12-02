@@ -4,7 +4,7 @@
 
 - Họ và tên: Trần Thị Nhài
 - MSSV: 2A202603911
-- Link repo và commit code đã chạy: https://github.com/chanhochust/K5-L3B-Track3-Day18-TranThiNhai-2A202603911-MemorySystems4Agent — commit `52f8aa7`
+- Link repo và commit code đã chạy: https://github.com/chanhochust/K5-L3B-Track3-Day18-TranThiNhai-2A202603911-MemorySystems4Agent — commit `326897f` (bản có bonus B1; bản chỉ phần bắt buộc: `52f8aa7`)
 - Môi trường: Python 3.13.2 (venv `.venv`), Windows 11 Home, chế độ offline (`LAB_FORCE_OFFLINE=1`, không API key).
 - Cài đặt và chạy (từ root repo):
 
@@ -16,9 +16,10 @@ python lab/tools/check_frozen.py
 python lab/tools/test_lab.py lab/tests/autograder -q 2>&1 | Tee-Object lab/results/pytest-core.txt
 python lab/tools/test_lab.py lab/tests/student -q 2>&1 | Tee-Object lab/results/pytest-student.txt
 python lab/src/benchmark.py 2>&1 | Tee-Object lab/results/benchmark.txt
+python lab/src/benchmark.py --confidence-sweep 2>&1 | Tee-Object lab/results/bonus-b1.txt
 ```
 
-Kết quả: `check_frozen` OK 39/39; autograder 27 passed; test cá nhân 4 passed; toàn bộ `python lab/tools/test_lab.py -q` 51 passed; mọi lệnh thoát mã 0.
+Kết quả: `check_frozen` OK 39/39; autograder 27 passed; test cá nhân 10 passed (4 test bắt buộc + 6 test bonus B1); toàn bộ `python lab/tools/test_lab.py -q` 57 passed; mọi lệnh thoát mã 0. Bảng benchmark mặc định không đổi so với bản chỉ có phần bắt buộc.
 
 ## Thiết kế CP1–CP3
 
@@ -163,7 +164,7 @@ Advanced tăng 487 byte (Standard) và 544 byte (Stress); Baseline 0 vì không 
 | `test_cross_session_recall` | Instance mới vẫn nhớ; Baseline nhớ trong thread nhưng quên ở thread mới; đính chính và nhiễu (công tác, câu đùa); đính chính đảo thứ tự (nơi cũ đứng sau nơi mới); không chép lại câu hỏi | Quốc Bảo, Cần Thơ → Đà Lạt, data engineer |
 | `test_compact_reduces_prompt_load_on_long_thread` | Prompt Advanced < 70% Baseline; agent tokens cùng cỡ; vẫn nhớ fact ở message đầu sau compact | Hải Đăng, Quy Nhơn |
 
-Log: [`lab/results/pytest-core.txt`](../../lab/results/pytest-core.txt) (27 passed), [`lab/results/pytest-student.txt`](../../lab/results/pytest-student.txt) (4 passed).
+Log: [`lab/results/pytest-core.txt`](../../lab/results/pytest-core.txt) (27 passed), [`lab/results/pytest-student.txt`](../../lab/results/pytest-student.txt) (10 passed: 4 test bắt buộc ở trên + 6 test bonus B1 trong `test_bonus.py`).
 
 **Bằng chứng test bắt được lỗi (kiểm thử đột biến, chạy cùng Claude trên bản sao code):**
 
@@ -186,14 +187,50 @@ Hoàn tác mỗi đột biến thì cả 4 test pass lại.
 
 ## Bonus và tự đánh giá
 
+### B1 — Confidence threshold
+
+**Thiết kế:**
+- `extract_profile_updates_scored(message, min_score)` trong `memory_store.py` trả về `(giá trị, điểm tin cậy)` cho từng field. `extract_profile_updates` (interface của autograder, vẫn trả `dict[str, str]`) dùng chung nguồn logic `_profile_candidates`, nên hai hàm không lệch nhau.
+- Điểm = điểm nền theo field (name 0.95; location, profession, drink, food 0.9; style, pet 0.85; interests 0.8) + 0.05 nếu có dấu hiệu đính chính ("không còn", "giờ mình", "thực ra"…) − 0.5 nếu do dự ("hình như", "chắc là", "có lẽ"…) − 0.6 nếu nói về dự định/tương lai ("sắp chuyển", "sẽ chuyển", "tháng sau"…); kẹp vào [0, 1].
+- `AdvancedAgent` chỉ `upsert_fact` khi điểm ≥ `config.confidence_threshold` (mặc định 0.7, đổi qua `PROFILE_CONFIDENCE_THRESHOLD`); fact bị bỏ qua trả về trong key `skipped_facts`. Ứng viên dưới ngưỡng không che mất fact hợp lệ đứng trước trong cùng message.
+- Phần Facts của compact summary dùng cùng ngưỡng (`CompactMemoryManager.min_confidence`, mặc định 0.0 = hành vi CP1), để prompt không chứa fact do dự mâu thuẫn với `User.md`. Baseline không đổi.
+
+**Kiểm chứng (`lab/tests/student/test_bonus.py`, 6 test):** xếp hạng điểm câu chắc chắn > câu do dự; **cùng một câu do dự** "Hình như tháng sau mình sẽ chuyển ra Hà Nội." bị bỏ ở ngưỡng 0.7 (hồ sơ vẫn Huế) nhưng ghi đè ở ngưỡng 0.0 (thành Hà Nội); câu đính chính rõ được nhận ở 0.7 và 0.9; câu do dự không che fact chắc chắn trong cùng message; summary không giữ fact do dự; ngưỡng 1.01 không ghi fact nào. Khi cố ý bỏ qua ngưỡng trong agent, 4/6 test bonus fail.
+
+**Quét ngưỡng** — `python lab/src/benchmark.py --confidence-sweep`, log [`lab/results/bonus-b1.txt`](../../lab/results/bonus-b1.txt). Suite "Hedge" là hội thoại tự viết: dạy fact chắc chắn (tên, nơi ở, nghề, đồ uống) rồi đưa câu do dự/dự định cố ghi đè; recall kỳ vọng giá trị chắc chắn.
+
+| Suite               | Threshold   | Cross-session recall   | Skipped facts   | Memory growth (bytes)   |
+|---------------------|-------------|------------------------|-----------------|-------------------------|
+| Standard            | 0.00        | 1.000                  | 0               | 487                     |
+| Standard            | 0.50        | 1.000                  | 0               | 487                     |
+| Standard            | 0.70        | 1.000                  | 0               | 487                     |
+| Standard            | 0.90        | 0.679                  | 11              | 145                     |
+| Standard            | 0.99        | 0.000                  | 21              | 0                       |
+| Long-Context Stress | 0.00        | 1.000                  | 0               | 544                     |
+| Long-Context Stress | 0.50        | 1.000                  | 0               | 544                     |
+| Long-Context Stress | 0.70        | 1.000                  | 0               | 544                     |
+| Long-Context Stress | 0.90        | 0.667                  | 5               | 91                      |
+| Long-Context Stress | 0.99        | 0.000                  | 13              | 0                       |
+| Hedge (tự viết)     | 0.00        | 0.250                  | 0               | 121                     |
+| Hedge (tự viết)     | 0.50        | 1.000                  | 3               | 115                     |
+| Hedge (tự viết)     | 0.70        | 1.000                  | 3               | 115                     |
+| Hedge (tự viết)     | 0.90        | 1.000                  | 3               | 115                     |
+| Hedge (tự viết)     | 0.99        | 0.000                  | 7               | 0                       |
+
+**Phân tích trade-off:** Ngưỡng quá thấp để câu do dự ghi đè fact thật. Ở ngưỡng 0.0, ba câu "hình như / có lẽ / chắc là" trong bộ Hedge ghi đè nơi ở, nghề và đồ uống, nên recall chỉ còn **0.250**. Ngưỡng quá cao thì mất cả fact thật. Ở 0.9, recall của Standard còn **0.679** và Stress còn **0.667**, vì style (0.85), pet (0.85) và interests (0.8) có điểm nền dưới ngưỡng. Ở 0.99 không fact nào được ghi, nên recall và memory growth đều bằng 0. Mình chọn **0.7** vì ngưỡng này nằm giữa nhóm câu do dự hoặc dự định (≤ 0.5) và nhóm fact khẳng định (≥ 0.8), lọc được câu chưa chắc chắn mà vẫn giữ recall **1.000** trên cả 3 suite. Test `test_low_confidence_fact_depends_on_threshold` cho thấy điều này trên cùng một câu: ngưỡng 0.7 giữ Huế, ngưỡng 0.0 đổi thành Hà Nội.
+
+Giới hạn: điểm tin cậy là heuristic từ khóa, các con số do mình tự đặt, không phải xác suất thật của model. User nói giảm nhẹ một fact thật ("Chắc là mình đang sống ở Huế." → điểm 0.4) sẽ bị bỏ. Ngược lại, câu do dự không dùng từ khóa trong danh sách vẫn lọt qua và ghi đè hồ sơ.
+
+### Tự đánh giá
+
 - **Điểm bắt buộc (C1–C10): 100 / 100** (đã hoàn thành đủ code CP1–CP4, 27/27 core tests, 4/4 student tests, `check_frozen.py` OK, 2 lần chạy benchmark nhất quán, đầy đủ báo cáo và log).
-- **Bonus (B1–B3): 0 / 10** (không thực hiện confidence threshold, memory decay hay live mode).
+- **Bonus (B1–B3): 3 / 10** (B1 confidence threshold: 3 / 3 — có ca tin cậy thấp/cao, so sánh trước/sau trên cùng câu, 6 test bonus pass và bảng quét ngưỡng; không thực hiện B2 memory decay và B3 live mode).
 
 ## AI, tài liệu tham khảo và khó khăn
 
 **Công cụ AI:** Claude Code (Anthropic), dùng trong VS Code.
 
-*Phần Claude hỗ trợ:* tóm tắt yêu cầu và hướng dẫn từng checkpoint; review code CP1–CP5; sửa một số lỗi trong `memory_store.py` (extraction, nhận diện câu hỏi, gộp fact) và thêm một ca kiểm thử vào test 3; chạy thử câu bẫy và kiểm thử đột biến; tạo log và soạn phần dữ kiện của báo cáo.
+*Phần Claude hỗ trợ:* tóm tắt yêu cầu và hướng dẫn từng checkpoint; review code CP1–CP5; sửa một số lỗi trong `memory_store.py` (extraction, nhận diện câu hỏi, gộp fact) và thêm một ca kiểm thử vào test 3; chạy thử câu bẫy và kiểm thử đột biến; tạo log và soạn phần dữ kiện của báo cáo. Ở bonus B1: review code, sửa để phần Facts của compact summary áp cùng ngưỡng tin cậy, thêm một test bonus, chạy lại log và soạn phần dữ kiện mục B1.
 
 *Phần tôi tự làm:* viết code CP1–CP4 và 4 test cá nhân, tự viết các helper trả lời dùng chung; quyết định giữ hay bỏ từng gợi ý; chạy test sau mỗi checkpoint; viết phần thiết kế và phân tích trong báo cáo; tự commit theo từng checkpoint.
 
