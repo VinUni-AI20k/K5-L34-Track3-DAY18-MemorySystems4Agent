@@ -150,8 +150,12 @@ _QUESTION_WORDS = re.compile(
     re.IGNORECASE,
 )
 _DAU_Q = re.compile(r"\bđâu\b(?!\s*cả)", re.IGNORECASE)
+# Động từ yêu cầu ở ĐẦU MỘT MỆNH ĐỀ (đầu câu hoặc sau , : ;), ví dụ
+# "Sang thread mới rồi, nhắc lại giúp mình..." hay "Tóm tắt ngắn về mình: ...".
+# Không bắt ở giữa mệnh đề để câu fact "...hơn là tóm tắt chung chung" không bị coi là câu hỏi.
 _REQUEST_START = re.compile(
-    r"^\s*(bạn\s+)?(thử\s+)?(hãy\s+)?(nhắc lại|nhớ lại|cho mình biết|kể lại)", re.IGNORECASE
+    r"(^|[,:;]\s*)(bạn\s+)?(thử\s+)?(hãy\s+)?(nhắc lại|nhớ lại|tóm tắt|kể lại|cho mình biết)\b",
+    re.IGNORECASE,
 )
 
 
@@ -399,3 +403,46 @@ class CompactMemoryManager:
         # TODO CP1: return number of compactions for this thread.
         st = self.state.get(thread_id)
         return int(st["compactions"]) if st else 0  # type: ignore[arg-type]
+
+
+# --------------------------------------------------------------------------- recall helpers (dùng chung CP2/CP3)
+# Bảng dò field từ câu hỏi. Hai agent dùng chung `answer_from_facts`, chỉ khác nguồn fact
+# (Baseline: lịch sử thread; Advanced: User.md + summary).
+FIELD_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
+    ("name", ("tên", "là ai")),
+    # "còn ở X không?" / "đang ở X không?" cũng là hỏi nơi ở; không dùng "ở" đứng riêng vì quá chung.
+    ("location", ("ở đâu", "nơi ở", "sống", "ở chỗ nào", "thành phố", "còn ở", "đang ở")),
+    ("profession", ("nghề", "làm gì", "công việc")),
+    ("response_style", ("style", "kiểu trả lời", "cách trả lời")),
+    ("favorite_drink", ("đồ uống", "uống gì")),
+    ("favorite_food", ("món ăn", "ăn gì")),
+    ("pet", ("nuôi", "thú cưng")),
+    ("interests", ("quan tâm", "sở thích")),
+]
+
+
+def is_question(message: str) -> bool:
+    """Tin nhắn có ít nhất một câu hỏi / yêu cầu nhắc lại."""
+    sentences = split_sentences(normalize_text(message or "")) or [message or ""]
+    return any(_is_question(s) for s in sentences)
+
+
+def detect_fields(question: str) -> list[str]:
+    low = (question or "").lower()
+    return [f for f, kws in FIELD_KEYWORDS if any(k in low for k in kws)]
+
+
+def answer_from_facts(question: str, facts: dict[str, str]) -> str:
+    """Trả lời xác định từ dict fact. Không bao giờ chép lại câu hỏi."""
+    fields = detect_fields(question) or [f for f in PROFILE_FIELDS if f in facts]
+    if not fields:
+        return "Mình chưa có thông tin nào về bạn trong cuộc trò chuyện này."
+    known = [f for f in fields if facts.get(f)]
+    unknown = [f for f in fields if not facts.get(f)]
+    # Bỏ dấu câu cuối của giá trị (style lưu cả câu) để không thành "..". khi nối bằng ". "
+    parts = [f"{PROFILE_FIELDS[f]}: {facts[f].rstrip(' .!;')}" for f in known]
+    if unknown:
+        parts.append("Mình chưa có thông tin về "
+                     + ", ".join(PROFILE_FIELDS[f].lower() for f in unknown)
+                     + " trong cuộc trò chuyện này")
+    return ". ".join(parts) + "."
