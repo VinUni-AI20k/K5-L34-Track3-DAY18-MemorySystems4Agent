@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import json
 import tempfile
@@ -197,6 +198,65 @@ def format_rows(rows: list[BenchmarkRow]) -> str:
         return "\n".join(lines)
 
 
+# --------------------------------------------------------------------------- B1: confidence sweep
+SWEEP_THRESHOLDS = (0.0, 0.5, 0.7, 0.9, 0.99)
+
+# Bộ câu do dự / dự định tự viết (ngoài dataset): fact chắc chắn trước, sau đó là câu
+# chưa chắc chắn cố "ghi đè". Recall kỳ vọng là giá trị CHẮC CHẮN.
+HEDGE_CONVERSATIONS: list[dict[str, Any]] = [
+    {
+        "id": "hedge-01",
+        "user_id": "hedge_user",
+        "turns": [
+            "Mình tên là Bảo Ngọc.",
+            "Mình đang sống ở Huế.",
+            "Mình làm backend engineer.",
+            "Đồ uống yêu thích của mình là trà gừng.",
+            "Hình như tháng sau mình sẽ chuyển ra Hà Nội.",
+            "Có lẽ mình sắp chuyển sang làm product manager.",
+            "Chắc là đồ uống yêu thích của mình là cà phê sữa.",
+        ],
+        "recall_questions": [
+            {"question": "Mình đang ở đâu?", "expected_contains": ["Huế"]},
+            {"question": "Mình làm nghề gì?", "expected_contains": ["backend engineer"]},
+            {"question": "Đồ uống yêu thích của mình là gì?", "expected_contains": ["trà gừng"]},
+            {"question": "Mình tên gì?", "expected_contains": ["Bảo Ngọc"]},
+        ],
+    }
+]
+
+
+def run_confidence_sweep(config) -> None:
+    """B1: chạy Advanced với nhiều ngưỡng tin cậy, in bảng so sánh trước/sau."""
+
+    suites = [
+        ("Standard", load_conversations(config.data_dir / "conversations.json")),
+        ("Long-Context Stress", load_conversations(config.data_dir / "advanced_long_context.json")),
+        ("Hedge (tự viết)", HEDGE_CONVERSATIONS),
+    ]
+    headers = ["Suite", "Threshold", "Cross-session recall", "Skipped facts", "Memory growth (bytes)"]
+    table = []
+    for suite_name, convs in suites:
+        for thr in SWEEP_THRESHOLDS:
+            with tempfile.TemporaryDirectory() as tmp:
+                cfg = dataclasses.replace(config, state_dir=Path(tmp), confidence_threshold=thr)
+                agent = AdvancedAgent(cfg, force_offline=True)
+                row = run_agent_benchmark("Advanced", agent, convs, cfg)
+                table.append([suite_name, f"{thr:.2f}", f"{row.recall_score:.3f}",
+                              agent.skipped_fact_count, row.memory_growth_bytes])
+    print("## B1 confidence threshold sweep (Advanced)")
+    print()
+    try:
+        from tabulate import tabulate
+
+        print(tabulate(table, headers=headers, tablefmt="github", disable_numparse=True))
+    except ImportError:
+        print("| " + " | ".join(headers) + " |")
+        print("|" + "|".join("---" for _ in headers) + "|")
+        for r in table:
+            print("| " + " | ".join(str(c) for c in r) + " |")
+
+
 def main() -> None:
     """TODO CP4: run both benchmark suites.
 
@@ -217,7 +277,16 @@ def main() -> None:
     - Compactions
     """
 
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--confidence-sweep", action="store_true",
+                        help="B1: quét ngưỡng tin cậy cho Advanced (không ảnh hưởng output mặc định)")
+    args = parser.parse_args()
+
     config = load_config(Path(__file__).resolve().parents[2])
+
+    if args.confidence_sweep:
+        run_confidence_sweep(config)
+        return
 
     suites = [
         ("Standard", config.data_dir / "conversations.json"),

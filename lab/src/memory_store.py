@@ -236,6 +236,106 @@ def _cut(value: str) -> str:
     return value.strip(" \"'“”")
 
 
+# --------------------------------------------------------------------------- B1: confidence
+# Điểm nền theo độ rõ của mẫu trích xuất (mẫu "tên là", "sống ở", "yêu thích là" rất rõ).
+_BASE_CONFIDENCE = {
+    "name": 0.95,
+    "location": 0.9,
+    "profession": 0.9,
+    "favorite_drink": 0.9,
+    "favorite_food": 0.9,
+    "response_style": 0.85,
+    "pet": 0.85,
+    "interests": 0.8,
+}
+# Đính chính rõ ràng: user chủ động sửa thông tin -> tin hơn.
+_CORRECTION_CUES = ("không còn", "đính chính", "thực ra", "giờ mình", "giờ chuyển", "bây giờ")
+# Do dự: chưa chắc chắn -> giảm mạnh.
+_HEDGE_RE = re.compile(r"\b(hình như|chắc là|có lẽ|không chắc|nghĩ là|đoán là|chắc mình)\b")
+# Dự định / tương lai: chưa phải fact hiện tại -> giảm mạnh hơn.
+_FUTURE_RE = re.compile(
+    r"\b(dự định|định chuyển|định làm|sắp chuyển|sắp làm|sẽ chuyển|sẽ làm|sắp tới|"
+    r"tháng sau|tuần sau|năm sau|sang năm)\b"
+)
+_CORRECTION_BONUS = 0.05
+_HEDGE_PENALTY = 0.5
+_FUTURE_PENALTY = 0.6
+
+
+def _clamp(x: float) -> float:
+    return round(min(1.0, max(0.0, x)), 3)
+
+
+def _confidence_delta(low_sentence: str) -> float:
+    """Điều chỉnh điểm tin cậy theo dấu hiệu trong câu (heuristic từ khoá, không phải xác suất)."""
+    delta = 0.0
+    if any(c in low_sentence for c in _CORRECTION_CUES):
+        delta += _CORRECTION_BONUS
+    if _HEDGE_RE.search(low_sentence):
+        delta -= _HEDGE_PENALTY
+    if _FUTURE_RE.search(low_sentence):
+        delta -= _FUTURE_PENALTY
+    return delta
+
+
+def _profile_candidates(message: str) -> list[tuple[str, str, float]]:
+    """B1: mọi fact ứng viên theo thứ tự xuất hiện, kèm điểm tin cậy.
+
+    Nguồn logic DUY NHẤT cho extraction: `extract_profile_updates` và
+    `extract_profile_updates_scored` đều đi qua hàm này.
+    """
+
+
+    candidates: list[tuple[str, str, float]] = []
+    for sentence in split_sentences(normalize_text(message or "")):
+        if _is_question(sentence) or _is_conditional(sentence):
+            continue
+        low = sentence.lower()
+        delta = _confidence_delta(low)
+
+        def add(key: str, value: str, delta: float = delta) -> None:
+            candidates.append((key, value, _clamp(_BASE_CONFIDENCE.get(key, 0.8) + delta)))
+
+        m = re.search(r"tên\s+(?:của\s+)?(?:mình|tôi|em|tớ)?\s*là\s+(.+)", sentence, re.I)
+        if m and _cut(m.group(1)):
+            add("name", _cut(m.group(1)))
+
+        loc = _extract_location(sentence)
+        if loc:
+            add("location", loc)
+
+        prof = _extract_profession(sentence)
+        if prof:
+            add("profession", prof)
+
+        # Style là field cộng dồn (xem merge_fact): câu yếu như "giữ câu trả lời gọn" không còn
+        # xoá mất câu style trước đó.
+        if ("trả lời" in low or "style" in low) and any(k in low for k in _STYLE_CUES):
+            add("response_style", sentence.strip()[:160])
+
+        m = re.search(r"đồ uống yêu thích\s+(?:của\s+\w+\s+)?là\s+(.+)", sentence, re.I)
+        if m and _cut(m.group(1)):
+            add("favorite_drink", _cut(m.group(1)))
+
+        m = re.search(r"món ăn yêu thích\s+(?:của\s+\w+\s+)?là\s+(.+)", sentence, re.I)
+        if m and _cut(m.group(1)):
+            add("favorite_food", _cut(m.group(1)))
+
+        m = re.search(r"nuôi\s+(?:một\s+|1\s+)?(?:bé|con|chú|em)?\s*(.+)", sentence, re.I)
+        if m and _cut(m.group(1)):
+            add("pet", _cut(m.group(1)))
+
+        # Interests: tách danh sách thành từng mục, chỉ giữ mục có thuật ngữ kỹ thuật
+        # (từ Latin viết hoa như Python, AI, RAG, MLOps) để không lẫn đồ uống/sở thích khác.
+        m = re.search(r"(?:thích|quan tâm)\s+(?:nhiều\s+)?(?:đến\s+|tới\s+|về\s+)?(.+)", sentence, re.I)
+        if m and "trả lời" not in low and "yêu thích" not in low:
+            items = [i.strip(" .!") for i in re.split(r",|\bvà\b", m.group(1))]
+            tech = [i for i in items if i and re.search(r"\b[A-Z][A-Za-z0-9+#.-]*", i)]
+            if tech:
+                add("interests", ", ".join(tech)[:120])
+    return candidates
+
+
 def extract_profile_updates(message: str) -> dict[str, str]:
     """TODO CP1: convert raw user text into stable profile facts.
 
@@ -255,50 +355,22 @@ def extract_profile_updates(message: str) -> dict[str, str]:
     3. Return only the facts that are confidently present in the message.
     """
 
-    facts: dict[str, str] = {}
-    for sentence in split_sentences(normalize_text(message or "")):
-        if _is_question(sentence) or _is_conditional(sentence):
-            continue
-        low = sentence.lower()
+    return {k: v for k, (v, _) in extract_profile_updates_scored(message).items()}
 
-        m = re.search(r"tên\s+(?:của\s+)?(?:mình|tôi|em|tớ)?\s*là\s+(.+)", sentence, re.I)
-        if m and _cut(m.group(1)):
-            facts["name"] = _cut(m.group(1))
 
-        loc = _extract_location(sentence)
-        if loc:
-            facts["location"] = loc
+def extract_profile_updates_scored(message: str, min_score: float = 0.0) -> dict[str, tuple[str, float]]:
+    """B1: như `extract_profile_updates` nhưng kèm điểm tin cậy.
 
-        prof = _extract_profession(sentence)
-        if prof:
-            facts["profession"] = prof
+    Với mỗi field, lấy ứng viên CUỐI CÙNG trong message có điểm >= `min_score`
+    (câu sau thường là ý mới nhất). Ứng viên dưới ngưỡng không che mất ứng viên
+    hợp lệ đứng trước trong cùng message.
+    """
 
-        # Style là field cộng dồn (xem merge_fact): câu yếu như "giữ câu trả lời gọn" không còn
-        # xoá mất câu style trước đó.
-        if ("trả lời" in low or "style" in low) and any(k in low for k in _STYLE_CUES):
-            facts["response_style"] = sentence.strip()[:160]
-
-        m = re.search(r"đồ uống yêu thích\s+(?:của\s+\w+\s+)?là\s+(.+)", sentence, re.I)
-        if m and _cut(m.group(1)):
-            facts["favorite_drink"] = _cut(m.group(1))
-
-        m = re.search(r"món ăn yêu thích\s+(?:của\s+\w+\s+)?là\s+(.+)", sentence, re.I)
-        if m and _cut(m.group(1)):
-            facts["favorite_food"] = _cut(m.group(1))
-
-        m = re.search(r"nuôi\s+(?:một\s+|1\s+)?(?:bé|con|chú|em)?\s*(.+)", sentence, re.I)
-        if m and _cut(m.group(1)):
-            facts["pet"] = _cut(m.group(1))
-
-        # Interests: tách danh sách thành từng mục, chỉ giữ mục có thuật ngữ kỹ thuật
-        # (từ Latin viết hoa như Python, AI, RAG, MLOps) để không lẫn đồ uống/sở thích khác.
-        m = re.search(r"(?:thích|quan tâm)\s+(?:nhiều\s+)?(?:đến\s+|tới\s+|về\s+)?(.+)", sentence, re.I)
-        if m and "trả lời" not in low and "yêu thích" not in low:
-            items = [i.strip(" .!") for i in re.split(r",|\bvà\b", m.group(1))]
-            tech = [i for i in items if i and re.search(r"\b[A-Z][A-Za-z0-9+#.-]*", i)]
-            if tech:
-                facts["interests"] = ", ".join(tech)[:120]
-    return facts
+    out: dict[str, tuple[str, float]] = {}
+    for key, value, score in _profile_candidates(message):
+        if score >= min_score:
+            out[key] = (value, score)
+    return out
 
 
 # --------------------------------------------------------------------------- summary
@@ -344,6 +416,9 @@ class CompactMemoryManager:
     keep_messages: int
     state: dict[str, dict[str, object]] = field(default_factory=dict)
     gist_lines: int = 6
+    # B1: phần Facts của summary dùng cùng ngưỡng tin cậy với User.md, để prompt không chứa
+    # fact do dự mâu thuẫn với hồ sơ. Mặc định 0.0 = hành vi CP1 cũ (giữ mọi fact).
+    min_confidence: float = 0.0
 
     def _thread(self, thread_id: str) -> dict[str, object]:
         if thread_id not in self.state:
@@ -379,7 +454,8 @@ class CompactMemoryManager:
             facts: dict[str, str] = st["_facts"]  # type: ignore[assignment]
             for m in old:
                 if m["role"] == "user":
-                    for k, v in extract_profile_updates(m["content"]).items():
+                    scored = extract_profile_updates_scored(m["content"], min_score=self.min_confidence)
+                    for k, (v, _score) in scored.items():
                         facts[k] = merge_fact(k, facts.get(k), v)
 
             gist: list[str] = st["_gist"]  # type: ignore[assignment]

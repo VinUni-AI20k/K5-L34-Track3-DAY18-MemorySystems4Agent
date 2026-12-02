@@ -9,7 +9,7 @@ from memory_store import (
     UserProfileStore,
     answer_from_facts,
     estimate_tokens,
-    extract_profile_updates,
+    extract_profile_updates_scored,
     is_question,
 )
 from model_provider import build_chat_model
@@ -45,6 +45,10 @@ class AdvancedAgent:
         self.thread_prompt_tokens: dict[str, int] = {}
         # thread_id -> các key compact memory ("user::thread") dùng thread_id đó
         self._thread_keys: dict[str, list[str]] = {}
+        # B1: chỉ ghi fact có điểm tin cậy >= ngưỡng (mặc định 0.7, env PROFILE_CONFIDENCE_THRESHOLD)
+        self.confidence_threshold: float = float(getattr(self.config, "confidence_threshold", 0.7))
+        self.compact_memory.min_confidence = self.confidence_threshold  # summary dùng cùng ngưỡng
+        self.skipped_fact_count = 0
 
         # (Tuỳ chọn, bonus) bật live mode khi config cho phép, ví dụ:
         # if not force_offline and self.config.live_mode:
@@ -52,6 +56,19 @@ class AdvancedAgent:
         self.langchain_agent = None
 
     # ------------------------------------------------------------------ helpers
+    def _persist_facts(self, user_id: str, message: str) -> dict[str, str]:
+        """B1: ghi fact đạt ngưỡng tin cậy xuống User.md; trả về các fact bị bỏ qua."""
+        accepted = extract_profile_updates_scored(message, min_score=self.confidence_threshold)
+        for k, (v, _score) in accepted.items():
+            self.profile_store.upsert_fact(user_id, k, v)
+        skipped = {
+            k: f"{v} ({score:.2f})"
+            for k, (v, score) in extract_profile_updates_scored(message).items()
+            if score < self.confidence_threshold
+        }
+        self.skipped_fact_count += len(skipped)
+        return skipped
+
     def _memory_key(self, user_id: str, thread_id: str) -> str:
         """Tách thread giữa các user: cùng thread_id nhưng khác user không trộn lịch sử."""
         key = f"{user_id}::{thread_id}"
@@ -100,9 +117,9 @@ class AdvancedAgent:
 
         key = self._memory_key(user_id, thread_id)
 
-        # 1-2. fact mới ghi xuống User.md NGAY (không có fact thì không đụng tới file)
-        for k, v in extract_profile_updates(message).items():
-            self.profile_store.upsert_fact(user_id, k, v)
+        # 1-2. fact mới ghi xuống User.md NGAY (không có fact thì không đụng tới file).
+        #      B1: chỉ ghi fact có điểm tin cậy >= confidence_threshold.
+        skipped = self._persist_facts(user_id, message)
 
         # 3. message hiện tại vào compact memory -> được đếm đúng một lần ở bước 4
         self.compact_memory.append(key, "user", message)
@@ -120,7 +137,10 @@ class AdvancedAgent:
             self.thread_tokens.get(thread_id, 0) + estimate_tokens(message) + estimate_tokens(response)
         )
 
-        return {"response": response, "prompt_tokens": prompt_this_turn, "mode": "offline"}
+        result: dict[str, Any] = {"response": response, "prompt_tokens": prompt_this_turn, "mode": "offline"}
+        if skipped:
+            result["skipped_facts"] = skipped
+        return result
 
     def _estimate_prompt_context_tokens(self, user_id: str, thread_id: str) -> int:
         """TODO CP3: estimate the context carried into one turn.
@@ -159,8 +179,7 @@ class AdvancedAgent:
     # ------------------------------------------------------------------ live path (bonus)
     def _reply_live(self, user_id: str, thread_id: str, message: str) -> dict[str, Any]:
         key = self._memory_key(user_id, thread_id)
-        for k, v in extract_profile_updates(message).items():
-            self.profile_store.upsert_fact(user_id, k, v)
+        self._persist_facts(user_id, message)
         self.compact_memory.append(key, "user", message)
         prompt_this_turn = self._estimate_prompt_context_tokens(user_id, thread_id)
 
